@@ -635,7 +635,7 @@ _PROV_LABELS = {
 }
 
 
-def _market_status(mode: str, proc_state: dict) -> dict:
+def _market_status(mode: str, proc_state: dict, snap_age_h: float | None = None) -> dict:
     """永续源可用性：过期就如实说，并标明哪些成交是回补推演出来的。"""
     meta = proc_state.get("meta") or {}
     prov = proc_state.get("provenance") or {}
@@ -654,6 +654,9 @@ def _market_status(mode: str, proc_state: dict) -> dict:
                 "已暂停基于永续源的新信号，现货镜像仅用于图表展示，不写入永续账本")
     else:
         note = f"永续 4H 已同步至 {_fmt(last)}"
+    if paused and snap_age_h is not None:
+        # 停摆后页面仍会渲染停摆前最后一份快照，必须说明它不是当前行情。
+        note = f"{note}；页面展示的是停摆前最后一份快照（{snap_age_h} 小时前），不代表当前可用行情"
     return {
         "bar_market": meta.get("market"),
         "daily_market": meta.get("bars1_market"),
@@ -661,6 +664,7 @@ def _market_status(mode: str, proc_state: dict) -> dict:
         "last_close_text": _fmt(last),
         "stale": bool(stale),
         "paused": paused,
+        "snapshot_age_h": snap_age_h,
         "note": note,
         "provenance": [{"key": k, "label": _PROV_LABELS.get(k, k), "count": v}
                        for k, v in sorted(prov.items(), key=lambda x: -x[1])],
@@ -723,7 +727,8 @@ def dashboard(mode: str = "demo", as_of: int | None = None, cfg: dict | None = N
             "beijing_time": datetime.fromtimestamp(int(time.time()), UTC).astimezone().strftime("%Y-%m-%d %H:%M:%S"),
             "decision_time": snap["as_of"], "decision_close": _fmt(snap["as_of"]),
             "quote": q,
-            "market": _market_status(mode, proc_state),
+            "market": _market_status(mode, proc_state, snap_age_h=round(
+                (int(time.time()) - snap["as_of"]) / 3600, 1)),
             "diagnostics": {
                 "schema_version": db.SCHEMA_VERSION,
                 "migration": db.migration_report(),
