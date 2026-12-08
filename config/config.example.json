@@ -1,0 +1,60 @@
+{
+  "version": "research-v1.0",
+  "symbol": "BTCUSDT",
+  "venue": "BINANCE",
+  "quote_asset": "USDT",
+  "taker_fee_rate": 0.0004,
+  "maker_fee_rate": 0.0002,
+  "slippage_bps": 2,
+  "risk_budget_usd": 1000,
+  "min_qty": 0.001,
+  "step_qty": 0.001,
+  "max_position_btc": 2.0,
+  "db": {
+    "mvrv_oversold": 0.95,
+    "mvrv_exit": 1.05,
+    "mvrv_max_age_hours": 48,
+    "window_bars": 18,
+    "freeze_lookback_bars": 6,
+    "required_bars": 2,
+    "atr_period": 14
+  },
+  "t2": {
+    "warmup_bars": 250,
+    "channel_bars": 20,
+    "atr_multiple": 2.0,
+    "ema_fast": 20,
+    "ema_slow": 50
+  },
+  "t1": {
+    "warmup_bars": 250,
+    "entry_channel_bars": 55,
+    "exit_channel_bars": 20,
+    "atr_multiple": 2.0,
+    "ema_slow": 50,
+    "cycle_percentile_window": 730,
+    "cycle_percentile": 0.95,
+    "top_confirm_bars": 30
+  },
+  "protection": {
+    "breakeven_at_r": 0.8,
+    "trail_at_r": 1.5,
+    "trail_bars": 3
+  },
+  "data": {
+    "poll_seconds": 30,
+    "klines_limit": 1000,
+    "history_days_4h": 500,
+    "history_days_1d": 2600,
+    "expected_4h_seconds": 14400,
+    "expected_daily_seconds": 86400,
+    "grace_4h_minutes": 30,
+    "grace_daily_hours": 26,
+    "quote_max_age_minutes": 10,
+    "max_time_skew_seconds": 10
+  },
+  "projection": {
+    "flat_close": true,
+    "hours": [24, 48, 72]
+  }
+}

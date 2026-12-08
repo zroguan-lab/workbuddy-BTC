@@ -1,0 +1,23 @@
+# 运行时数据（数据库、WAL、行情缓存）不入库
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# 前端依赖（构建产物 backend/static 已提交，clone 后可直跑；要改源码再 npm install）
+node_modules/
+frontend/node_modules/
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 日志与临时文件
+*.log
+*.tmp
