@@ -39,45 +39,63 @@ def ensure_data(cfg: dict) -> None:
     demo.generate_demo()
 
 
-def _load_inputs(mode: str, cfg: dict) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict]]:
-    """demo 固定用演示库；paper 优先真实库，数据不足时降级到演示库。"""
+_CANDLE_COLS = ("open_ts,close_ts,o,h,l,c,v,taker_buy_quote,final,source,received_at,"
+                "price_type,tf,venue")
+
+
+def _load_inputs(mode: str, cfg: dict, meta: dict | None = None
+                 ) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict]]:
+    """装载引擎输入。
+
+    隔离规则：
+    - demo 只读 DEMO 合成序列；
+    - paper 只读来源与市场类型明确的真实行情，**不再回落到 DEMO**，
+      也不再用现货 4H 顶替永续 4H 去跑模拟账本；
+    - 日线优先永续日线，没有永续日线时才用现货日线，并在 meta 里写明实际市场类型。
+    """
     bars4: list[dict] = []
     bars1: list[dict] = []
-    if mode != "demo":
-        # 真实账本只读取真实源，绝不混入 DEMO 行情
-        with db.read_tx() as con:
-            q4 = con.execute(
-                "SELECT open_ts,close_ts,o,h,l,c,v,taker_buy_quote,final,source,received_at "
-                "FROM candles WHERE price_type='PERP' AND tf='4h' AND final=1 "
-                "AND source IN ('BINANCE','BINANCE_WS') ORDER BY open_ts"
-            ).fetchall()
-            q1 = con.execute(
-                "SELECT open_ts,close_ts,o,h,l,c,v,taker_buy_quote,final,source,received_at "
-                "FROM candles WHERE tf='1d' AND final=1 "
-                "AND source IN ('BINANCE','BINANCE_PUBLIC') ORDER BY open_ts"
-            ).fetchall()
-            bars4 = [dict(r) for r in q4]
-            bars1 = [dict(r) for r in q1]
-            if len(bars4) < 200:
-                rows = con.execute(
-                    "SELECT open_ts,close_ts,o,h,l,c,v,taker_buy_quote,final,source,received_at "
-                    "FROM candles WHERE price_type='SPOT' AND tf='4h' AND source='BINANCE_PUBLIC' "
-                    "AND final=1 ORDER BY open_ts"
-                ).fetchall()
-                if len(rows) >= 200:
-                    bars4 = [dict(r) for r in rows]
-    if mode == "demo" or len(bars4) < 200:
+    if mode == "demo":
         with db.read_tx() as con:
             rows4 = con.execute(
-                "SELECT open_ts,close_ts,o,h,l,c,v,taker_buy_quote,final,source,received_at "
-                "FROM candles WHERE source='DEMO' AND price_type='PERP' AND tf='4h' ORDER BY open_ts"
+                f"SELECT {_CANDLE_COLS} FROM candles WHERE source='DEMO' "
+                "AND price_type='PERP' AND tf='4h' ORDER BY open_ts"
             ).fetchall()
             rows1 = con.execute(
-                "SELECT open_ts,close_ts,o,h,l,c,v,taker_buy_quote,final,source,received_at "
-                "FROM candles WHERE source='DEMO' AND price_type='SPOT' AND tf='1d' ORDER BY open_ts"
+                f"SELECT {_CANDLE_COLS} FROM candles WHERE source='DEMO' "
+                "AND price_type='SPOT' AND tf='1d' ORDER BY open_ts"
             ).fetchall()
         bars4 = [dict(r) for r in rows4]
         bars1 = [dict(r) for r in rows1]
+        if meta is not None:
+            meta.update(market="DEMO", bars4_source="DEMO", bars1_market="DEMO")
+    else:
+        with db.read_tx() as con:
+            q4 = con.execute(
+                f"SELECT {_CANDLE_COLS} FROM candles "
+                "WHERE price_type='PERP' AND tf='4h' AND final=1 "
+                "AND source IN ('BINANCE','BINANCE_WS') ORDER BY open_ts"
+            ).fetchall()
+            q1 = con.execute(
+                f"SELECT {_CANDLE_COLS} FROM candles "
+                "WHERE tf='1d' AND final=1 AND source IN ('BINANCE','BINANCE_PUBLIC') "
+                "AND price_type IN ('PERP','SPOT') ORDER BY open_ts"
+            ).fetchall()
+        bars4 = [dict(r) for r in q4]
+        # 同一交易日的日线可能同时有永续与现货两份，取永续优先，避免混用市场类型
+        picked: dict[int, dict] = {}
+        for r in (dict(x) for x in q1):
+            cur = picked.get(r["open_ts"])
+            if cur is None or (cur["price_type"] != "PERP" and r["price_type"] == "PERP"):
+                picked[r["open_ts"]] = r
+        bars1 = [picked[k] for k in sorted(picked)]
+        if meta is not None:
+            meta.update(
+                market="PERP" if bars4 else None,
+                bars4_source=(bars4[-1]["source"] if bars4 else None),
+                bars1_market=(bars1[-1]["price_type"] if bars1 else None),
+            )
+
     with db.read_tx() as con:
         obs = con.execute(
             "SELECT source,metric,symbol,observed_at,revision,available_at,received_at,unit,value,quality,method "
@@ -90,6 +108,16 @@ def _load_inputs(mode: str, cfg: dict) -> tuple[list[dict], list[dict], list[dic
     # 演示库与真实账本使用独立命名空间：paper 不读取 DEMO_* 观测
     if mode != "demo":
         obs = [r for r in obs if not str(r["source"]).startswith("DEMO_")]
+    if meta is not None:
+        meta["bars4"] = len(bars4)
+        meta["bars1"] = len(bars1)
+        if bars4:
+            meta["perp_last_close"] = bars4[-1]["close_ts"]
+            grace = int(cfg["data"]["expected_4h_seconds"]) + int(cfg["data"]["grace_4h_minutes"]) * 60
+            meta["perp_stale"] = (int(time.time()) - bars4[-1]["close_ts"]) > grace
+        else:
+            meta["perp_last_close"] = None
+            meta["perp_stale"] = True
     return bars4, bars1, [dict(r) for r in obs], [dict(r) for r in levels], []
 
 
@@ -98,9 +126,20 @@ def rebuild(mode: str = "paper", cfg: dict | None = None) -> dict:
     if cfg is None:
         from .config import load_config
         cfg = load_config()
-    bars4, bars1, obs, levels, _ = _load_inputs(mode, cfg)
-    if not bars4:
-        return {"ok": False, "error": "没有可用 4H K 线", "mode": mode}
+    meta: dict = {}
+    bars4, bars1, obs, levels, _ = _load_inputs(mode, cfg, meta)
+    if len(bars4) < 200:
+        # 真实账本不拿演示数据或现货镜像凑数：数据不足就明确停摆，而不是悄悄换成别的市场
+        if mode == "demo":
+            msg = f"演示行情不足（4H {len(bars4)} 根，至少需要 200 根）"
+        elif not bars4:
+            msg = ("永续行情不可用：paper 账本只使用来源与市场类型明确的真实永续 K 线，"
+                   "现货镜像与演示数据都不参与撮合")
+        else:
+            msg = f"永续 4H 不足（{len(bars4)} 根，至少需要 200 根）"
+        state = {"ok": False, "error": msg, "mode": mode, "meta": meta}
+        _REBUILD_STATE[mode] = state
+        return state
     t0 = time.monotonic()
     run = EngineRun(cfg, bars4, bars1, [r for r in obs if r["metric"] == "MVRV"],
                     [r for r in obs if r["metric"] != "MVRV"], levels, mode=mode)
@@ -150,10 +189,15 @@ def rebuild(mode: str = "paper", cfg: dict | None = None) -> dict:
             (json.dumps(result["markers"], ensure_ascii=False),),
         )
     elapsed = round(time.monotonic() - t0, 3)
+    prov: dict[str, int] = {}
+    for o in result["orders"]:
+        key = o.get("provenance") or "UNKNOWN"
+        prov[key] = prov.get(key, 0) + 1
     _REBUILD_STATE[mode] = {
         "ok": True, "bars": len(bars4), "snapshots": len(result["snapshots"]),
         "trades": len(closed), "elapsed_s": elapsed, "source": _source_name(bars4),
         "run_id": run_id, "at": _fmt(int(time.time())), "ts": int(time.time()),
+        "provenance": prov, "meta": meta,
     }
     return _REBUILD_STATE[mode]
 
@@ -583,6 +627,46 @@ def _funding_coverage(mode: str) -> dict:
                                              and row["a"] and row["a"] <= span["a"])}
 
 
+_PROV_LABELS = {
+    "LIVE": "启动后实时观察",
+    "BACKFILL": "历史回补推演",
+    "DEMO": "演示合成",
+    "UNKNOWN": "来源不可考",
+}
+
+
+def _market_status(mode: str, proc_state: dict) -> dict:
+    """永续源可用性：过期就如实说，并标明哪些成交是回补推演出来的。"""
+    meta = proc_state.get("meta") or {}
+    prov = proc_state.get("provenance") or {}
+    last = meta.get("perp_last_close")
+    stale = meta.get("perp_stale")
+    if mode == "demo":
+        stale = False            # 合成序列谈「过期」没有意义，避免误标
+    failed = proc_state.get("ok") is False
+    paused = bool(mode == "paper" and (failed or stale))
+    if mode == "demo":
+        note = "演示合成行情：只用于验证界面与规则，不可用于判断真实行情"
+    elif failed:
+        note = proc_state.get("error") or "永续行情不可用，账本已暂停"
+    elif stale:
+        note = (f"永续 4H 最后可信收盘 {_fmt(last)}，已超过 4 小时 + 30 分钟宽限未更新："
+                "已暂停基于永续源的新信号，现货镜像仅用于图表展示，不写入永续账本")
+    else:
+        note = f"永续 4H 已同步至 {_fmt(last)}"
+    return {
+        "bar_market": meta.get("market"),
+        "daily_market": meta.get("bars1_market"),
+        "last_close_ts": last,
+        "last_close_text": _fmt(last),
+        "stale": bool(stale),
+        "paused": paused,
+        "note": note,
+        "provenance": [{"key": k, "label": _PROV_LABELS.get(k, k), "count": v}
+                       for k, v in sorted(prov.items(), key=lambda x: -x[1])],
+    }
+
+
 def dashboard(mode: str = "demo", as_of: int | None = None, cfg: dict | None = None) -> dict:
     if cfg is None:
         from .config import load_config
@@ -639,6 +723,13 @@ def dashboard(mode: str = "demo", as_of: int | None = None, cfg: dict | None = N
             "beijing_time": datetime.fromtimestamp(int(time.time()), UTC).astimezone().strftime("%Y-%m-%d %H:%M:%S"),
             "decision_time": snap["as_of"], "decision_close": _fmt(snap["as_of"]),
             "quote": q,
+            "market": _market_status(mode, proc_state),
+            "diagnostics": {
+                "schema_version": db.SCHEMA_VERSION,
+                "migration": db.migration_report(),
+                "rebuild": {k: proc_state.get(k) for k in
+                            ("ok", "error", "bars", "source", "provenance", "meta")},
+            },
             "mvrv": mvrv,
             "premium": {"value": None, "unit": "USD/BTC", "quality": "缺测",
                         "reason": "需要同步 BTC-USD / BTC-USDT 中间价与 USDT/USD，时差上限 10s"},
@@ -768,12 +859,19 @@ def chart(view: str, mode: str, as_of: int | None = None, snapshot_id: str | Non
                 "FROM candles WHERE tf='4h' AND final=1 AND source IN ('BINANCE','BINANCE_WS') ORDER BY open_ts"
             ).fetchall()
             rr1 = con.execute(
-                "SELECT open_ts,close_ts,o,h,l,c,v,taker_buy_quote,final,source,received_at "
+                "SELECT open_ts,close_ts,o,h,l,c,v,taker_buy_quote,final,source,received_at,price_type "
                 "FROM candles WHERE tf='1d' AND final=1 AND source IN ('BINANCE','BINANCE_PUBLIC') ORDER BY open_ts"
             ).fetchall()
         c4 = [dict(r) for r in rr4]
-        c1 = [dict(r) for r in rr1]
+        # 同一交易日可能同时有永续与现货日线：展示层取永续优先，不把两份拼成重复序列
+        picked: dict[int, dict] = {}
+        for r in (dict(x) for x in rr1):
+            cur = picked.get(r["open_ts"])
+            if cur is None or (cur["price_type"] != "PERP" and r["price_type"] == "PERP"):
+                picked[r["open_ts"]] = r
+        c1 = [picked[k] for k in sorted(picked)]
         if len(c4) < 200:
+            # 现货 4H 只用于展示（图表/十字线），不参与 paper 账本撮合
             with db.read_tx() as con:
                 rr4 = con.execute(
                     "SELECT open_ts,close_ts,o,h,l,c,v,taker_buy_quote,final,source,received_at "
@@ -936,6 +1034,12 @@ def trades(engine: str | None = None, mode: str | None = None) -> dict:
 _BACKTEST_CACHE: dict[str, dict] = {}
 _RESEARCH_STATE: dict[str, Any] = {"running": False}
 
+# 第一批修复改了撮合时序，修正前跑出来的绩效数字不再等价，统一挂这条标记。
+MATCHING_REVISION = (
+    "撮合逻辑已修正（日线信号不再提前成交、开仓当根止损生效），"
+    "本区数字为修正前口径，标记「待重算」；点「重新回测」后以新口径为准。"
+)
+
 
 def research_state() -> dict:
     return {"coverage": db.research_coverage("4h"), "backfill": dict(_RESEARCH_STATE),
@@ -1036,7 +1140,12 @@ def backtest(years: int = 3, cfg: dict | None = None, refresh: bool = False) -> 
 def stats(mode: str = "paper", source: str = "ledger", years: float = 3,
           cfg: dict | None = None, refresh: bool = False) -> dict:
     if source == "backtest":
-        return backtest(int(years), cfg, refresh)
+        out = backtest(int(years), cfg, refresh)
+        out["matching_note"] = MATCHING_REVISION
+        notes = out.get("notes")
+        if isinstance(notes, list):
+            notes.insert(0, MATCHING_REVISION)
+        return out
     if cfg is None:
         cfg = load_config()
     ledger_mode = "paper" if mode != "demo" else "demo"
@@ -1061,6 +1170,8 @@ def stats(mode: str = "paper", source: str = "ledger", years: float = 3,
             "规则结论请看「长样本回测」。")
     out["config_hash"] = config_hash(cfg)
     out["funding_coverage"] = _funding_coverage(ledger_mode)
+    out["matching_note"] = MATCHING_REVISION
+    out["notes"].insert(0, MATCHING_REVISION)
     out["open_orders"] = [{k: o.get(k) for k in ("engine", "side", "entry", "entry_ts",
                                                  "initial_stop", "qty")}
                           for o in rows if o["status"] != "closed"]

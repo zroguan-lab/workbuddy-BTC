@@ -220,3 +220,26 @@ table.data th { color: var(--muted); font-weight: 500; white-space: nowrap; }
   .stat > b { font-size: 15px; }
   #perf-equity, #perf-hist { height: 240px; }
 }
+
+/* 永续源可用性提示：过期/暂停必须一眼看见，不能只剩一个灰色小字 */
+.market-note {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px;
+  margin-top: 8px; padding: 5px 9px; border-radius: 4px;
+  border-left: 3px solid var(--line); background: rgba(255,255,255,.02);
+  font-size: 11px; line-height: 1.5;
+}
+.market-note b { font-weight: 600; }
+.market-note.ok { border-left-color: var(--green); background: rgba(119,212,165,.07); }
+.market-note.ok b { color: var(--green); }
+.market-note.warn { border-left-color: var(--gold); background: rgba(243,196,109,.08); }
+.market-note.warn b { color: var(--gold); }
+.market-note.bad { border-left-color: var(--red); background: rgba(245,147,138,.09); }
+.market-note.bad b { color: var(--red); }
+.market-note .muted { margin-left: auto; }
+.prov-chip {
+  display: inline-block; padding: 0 5px; border-radius: 3px; font-size: 10px;
+  border: 1px solid var(--line); color: var(--muted); white-space: nowrap;
+}
+.prov-chip.live { border-color: rgba(119,212,165,.5); color: var(--green); }
+.prov-chip.backfill { border-color: rgba(243,196,109,.5); color: var(--gold); }
+.prov-chip.unknown { border-color: rgba(245,147,138,.5); color: var(--red); }

@@ -8,7 +8,8 @@ import { DetailDrawer, type DrawerState } from './components/Drawer';
 import { Performance } from './components/Performance';
 
 export default function App() {
-  const [mode, setMode] = useState<Mode>('demo');
+  // 默认落在真实行情；演示数据只在手动切换时进入，避免把合成序列当行情看
+  const [mode, setMode] = useState<Mode>('paper');
   const [asOf, setAsOf] = useState<number | null>(null);
   const [times, setTimes] = useState<number[]>([]);
   const [data, setData] = useState<Dashboard | null>(null);
@@ -61,6 +62,16 @@ export default function App() {
     setMode(m);
     setAsOf(null);
   }, []);
+
+  // 真实行情不可用时（空库断网、永续源未回补）自动回落到演示，避免白屏；
+  // 只回落一次，用户手动切回 paper 不再打扰。
+  const fellBack = useRef(false);
+  useEffect(() => {
+    if (!data || data.ok) return;
+    if (mode !== 'paper' || fellBack.current) return;
+    fellBack.current = true;
+    setMode('demo');
+  }, [data, mode]);
 
   const backToLatest = useCallback(() => {
     setMode(prevMode.current === 'replay' ? 'demo' : prevMode.current);
