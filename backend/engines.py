@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from .config import config_hash
@@ -269,6 +270,7 @@ class EngineRun:
             "initial_risk": round(pos["initial_risk"], 2),
             "exit_price": None, "exit_ts": None, "close_reason": None,
             "fee": round(fee, 2), "funding": 0.0, "pnl": 0.0, "net_r": 0.0,
+            "provenance": pos.get("provenance", "UNKNOWN"),
         })
         self.fills.append({
             "fill_id": oid + "-in", "order_id": oid, "ts": ts,
@@ -310,7 +312,7 @@ class EngineRun:
                     {"price": round(price, 2), "net_r": round(net_r, 4), "reason": reason})
 
     def _enter(self, engine: str, side: str, ts: int, price: float, stop: float,
-               signal: str, atr: float) -> dict:
+               signal: str, atr: float, provenance: str = "UNKNOWN") -> dict:
         slip = self.cfg["slippage_bps"] / 10000
         fill = price * (1 + slip) if side == "long" else price * (1 - slip)
         if side == "long" and stop >= fill:
@@ -324,7 +326,7 @@ class EngineRun:
             "entry_ts": ts, "initial_stop": stop, "stop": stop,
             "dist": dist, "initial_risk": qty * dist, "stage": 0,
             "signal_id": signal, "order_id": None, "atr": atr,
-            "mae_r": 0.0, "mfe_r": 0.0,
+            "mae_r": 0.0, "mfe_r": 0.0, "provenance": provenance,
         }
         if qty <= 0 or dist <= 0:
             return None
@@ -415,23 +417,33 @@ class EngineRun:
     # ------------------------------------------------------------- 主循环
     def run(self) -> dict:
         n = len(self.bars)
+        # 成交来源逐根标注：区分回补历史推演出来的成交与启动后实际观察到的成交
+        for b in self.bars:
+            b["provenance"] = self._bar_provenance(b)
         for i, bar in enumerate(self.bars):
             ts = bar["close_ts"]
-            # 已完成日线在 UTC 00:00 收盘，4H 08:00 UTC 根对应日线收盘
-            if bar["open_ts"] % 86400 == 20 * 3600:
-                self._process_daily_close(bar, ts)
-
-            self._check_stop("DB", bar, ts)
-            self._check_stop("T2", bar, ts)
-            self._check_stop("T1", bar, ts)
-
+            # 撮合顺序：先执行「上一根收盘确认、本根开盘成交」的待成交信号，
+            # 再对本根做止损检查，最后才处理本根收盘产生的新信号。
+            # 顺序不能颠倒：日线收盘信号必须等到下一根可交易 K 线开盘才成交，
+            # 否则会用「尚未发生的收盘价」在更早的开盘价成交（未来函数）。
             self._process_pending(i, bar, ts)
-            self._process_db(i, bar, ts)
-            self._process_t2(i, bar, ts)
 
             for _eng in ("DB", "T2", "T1"):
                 if self.positions[_eng]:
                     self._track_excursion(_eng, bar)
+
+            # 本根开盘刚成交的仓位同样接受本根止损检查（初始止损当根生效）
+            self._check_stop("DB", bar, ts)
+            self._check_stop("T2", bar, ts)
+            self._check_stop("T1", bar, ts)
+
+            # 已完成日线在 UTC 00:00 收盘，4H 20:00 UTC 根收盘对应日线收盘；
+            # 此处只产生待成交信号，成交落在下一根 00:00 UTC 开盘（北京 08:00）。
+            if bar["open_ts"] % 86400 == 20 * 3600:
+                self._process_daily_close(bar, ts)
+
+            self._process_db(i, bar, ts)
+            self._process_t2(i, bar, ts)
 
             if self.positions["DB"]:
                 self._update_protection(
@@ -467,13 +479,29 @@ class EngineRun:
                     self.positions[engine] = None
             else:
                 pos = self._enter(engine, p["side"], bar["open_ts"], bar["o"],
-                                  p["stop"], p["signal"], p.get("atr", 0))
+                                  p["stop"], p["signal"], p.get("atr", 0),
+                                  provenance=bar.get("provenance", "UNKNOWN"))
                 if pos:
                     self.positions[engine] = pos
                 else:
                     self._event(bar["open_ts"], engine, "ENTRY_CANCEL", "warning",
                                 f"{engine} 入场取消", p)
             self.pending[engine] = None
+
+    def _bar_provenance(self, bar: dict) -> str:
+        """成交来源：LIVE 表示收盘后才收到、属工作台实际观察；BACKFILL 表示回补历史推演。"""
+        if self.mode == "demo":
+            return "DEMO"
+        raw = bar.get("received_at")
+        if not raw:
+            return "UNKNOWN"
+        try:
+            txt = str(raw).replace("Z", "+00:00")
+            recv = int(datetime.fromisoformat(txt).timestamp())
+        except Exception:
+            return "UNKNOWN"
+        grace = int(self.cfg["data"].get("grace_4h_minutes", 30)) * 60
+        return "LIVE" if recv - int(bar["close_ts"]) <= grace else "BACKFILL"
 
     # ------------------------------------------------------------------ DB
     def _process_db(self, i: int, bar: dict, ts: int) -> None:

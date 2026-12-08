@@ -336,12 +336,10 @@ async def collect_once(cfg: dict, backfill: bool = False) -> dict:
                 fetch_binance_extras(client),
             ]
             k4, k1, extras = await asyncio.gather(*tasks)
-            # 永续 4H + 现货日线（跨市场标记由图表标题承担）
+            # 永续 4H 与永续日线各自保留市场类型：期货接口拉到的日线就是 PERP，
+            # 不能改写成 SPOT（否则「永续日线」会被当成现货数据使用）。
             db.upsert_candles(k4)
-            rows1 = [
-                dict(r, venue="BINANCE", price_type="SPOT") for r in k1
-            ]
-            db.upsert_candles(rows1)
+            db.upsert_candles(k1)
             db.upsert_observations(extras)
             db.upsert_source("BINANCE_KLINES", "exchange", int((time.monotonic() - start) * 1000),
                              "REST klines 4h/1d", int(cfg["data"]["expected_4h_seconds"]))

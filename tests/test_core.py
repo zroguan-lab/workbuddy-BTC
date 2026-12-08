@@ -79,19 +79,42 @@ def test_db_counter_and_invalidation():
     assert "WINDOW_OPEN" in kinds
 
 
-def test_mvrv_future_not_visible():
-    """把日频 available_at 推到明天，今天回放读不到。"""
-    from backend import db
+def test_mvrv_future_not_visible(fresh_db):
+    """available_at 晚于决策时刻的 MVRV 不得触发当时的开窗。
+
+    同一份「极度低估」的观测，只改 available_at：
+    - 推到决策时刻之后 → 引擎读不到，全程不开窗；
+    - 落在决策时刻之前 → 开窗。
+    两者行为不同，才证明测试真的在测可见性，而不是在自证。
+    """
     from backend.config import load_config
-    from backend import service
 
     cfg = load_config()
-    service.ensure_data(cfg)
-    rows = db.load_observations("MVRV")
-    snap = db.get_snapshot("demo")
-    future = [dict(r, available_at=snap["as_of"] + 86400 * 2) for r in rows[-5:]]
-    # 仅验证读取口径：可用时间晚于 as_of 的观测不会通过 service 的可见性过滤
-    assert all(r["available_at"] > snap["as_of"] for r in future)
+    base_ts = 1700000000
+    bars = []
+    for i in range(320):
+        ts = base_ts + i * 14400
+        p = 44000.0 - i * 3.0
+        bars.append(bar(ts, p, p + 120, p - 120, p - 40))
+    target = bars[-40]["close_ts"]          # 在这根附近做决策
+
+    def make_mvrv(available_at):
+        return [{
+            "source": "TEST_CHAIN", "metric": "MVRV", "symbol": "BTC",
+            "observed_at": target, "available_at": available_at,
+            "value": 0.62, "quality": "ok", "method": "test",
+        }]
+
+    # 1) 观测在 3 天后才可用 → 决策当时不可见
+    hidden = _engine(bars, make_mvrv(target + 3 * 86400)).run()
+    assert not [e for e in hidden["events"] if e["kind"] == "WINDOW_OPEN"], \
+        "未来才可用的 MVRV 不应开窗"
+    assert [e for e in hidden["events"] if e["kind"] in ("WINDOW_OPEN", "FIRST_BAR", "SIGNAL")] == []
+
+    # 2) 同一观测改为当时即可用 → 必须开窗（证明用例确实在检验可见性）
+    visible = _engine(bars, make_mvrv(target)).run()
+    assert [e for e in visible["events"] if e["kind"] == "WINDOW_OPEN"], \
+        "可用时间不晚于决策时刻的 MVRV 应当开窗"
 
 
 def test_replay_deterministic():
@@ -275,8 +298,9 @@ def test_metric_missing_reasons_and_manual_levels():
         if m["quality"] != "ok":
             assert m["detail"].get("reason"), mid
             assert m["detail"].get("reason_short"), mid
-    assert by_id["dynamic_floor"]["detail"]["source"].find("镜像") >= 0 or \
-        by_id["dynamic_floor"]["detail"]["source"].find("演示") >= 0
+    # 动态底可以来自永续主源、现货镜像或演示序列，但必须写明来源，不能空着
+    floor_src = by_id["dynamic_floor"]["detail"]["source"] or ""
+    assert "Binance" in floor_src or "演示" in floor_src, floor_src
     assert "未接入" in (by_id["gex"]["detail"]["source"] or "")
 
     demo_d = service.dashboard("demo", cfg=cfg)

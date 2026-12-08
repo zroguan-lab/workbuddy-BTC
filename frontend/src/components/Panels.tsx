@@ -17,6 +17,7 @@ export function MarketHeader({ d, mode, onMode, onOpen }: {
         <div className="row wrap" style={{ gap: 6 }}>
           <span className="tag gold-tag">v1.2 · 顶底信号 · 三引擎研究版本</span>
           <span className="tag blue-tag">{h.venue}</span>
+          {mode === 'demo' && <span className="tag red-tag">合成数据 · 与真实行情无关</span>}
           {mode === 'replay' && <span className="tag red-tag">回放锁定 · {d.as_of_text}</span>}
           <div className="mode-switch">
             {(['demo', 'paper', 'replay'] as Mode[]).map((m) => (
@@ -38,6 +39,16 @@ export function MarketHeader({ d, mode, onMode, onOpen }: {
           {' / OKX '}<span className="mono muted">未接入</span>
           {' · '}<span className={h.data_source === 'DEMO' ? 'gold' : 'green'}>{h.source_hint}</span>
         </div>
+        {h.market && (
+          <div className={`market-note ${h.market.paused ? 'bad' : h.market.stale ? 'warn' : 'ok'}`}>
+            <b>{h.market.paused ? '账本暂停' : h.market.stale ? '行情过期' : '行情正常'}</b>
+            <span>{h.market.note}</span>
+            {h.market.provenance?.length
+              ? <span className="muted">成交来源：
+                  {h.market.provenance.map((p) => `${p.label} ${p.count} 笔`).join(' · ')}</span>
+              : null}
+          </div>
+        )}
       </div>
       <div className="status-box panel pad">
         <div className="spread">
@@ -80,6 +91,33 @@ function HealthBody({ d }: { d: Dashboard }) {
           ))}
         </tbody>
       </table>
+      <h3>行情与账本隔离</h3>
+      {d.header.market ? (
+        <table className="data"><tbody>
+          <tr><th>4H 市场类型</th><td>{d.header.market.bar_market ?? '无（永续不可用）'}</td></tr>
+          <tr><th>日线市场类型</th><td>{d.header.market.daily_market ?? '无'}</td></tr>
+          <tr><th>永续最后收盘</th><td className="mono">{d.header.market.last_close_text ?? '—'}</td></tr>
+          <tr><th>是否过期</th><td className={d.header.market.stale ? 'red' : 'green'}>
+            {d.header.market.stale ? '已过期' : '正常'}</td></tr>
+          <tr><th>新信号</th><td className={d.header.market.paused ? 'red' : 'green'}>
+            {d.header.market.paused ? '已暂停（不使用现货镜像顶替）' : '正常产生'}</td></tr>
+          <tr><th>成交来源</th><td>{d.header.market.provenance.length
+            ? d.header.market.provenance.map((p) => `${p.label} ${p.count} 笔`).join(' · ')
+            : '—'}</td></tr>
+        </tbody></table>
+      ) : <p className="muted">本次启动尚未重建该模式账本，无隔离信息。</p>}
+      {d.header.diagnostics?.migration && Object.keys(d.header.diagnostics.migration).length > 0 && (
+        <>
+          <h3>库结构迁移</h3>
+          <table className="data"><tbody>
+            <tr><th>版本</th><td className="mono">{d.header.diagnostics.migration.from} → {d.header.diagnostics.migration.to}</td></tr>
+            <tr><th>迁移前备份</th><td className="mono">{d.header.diagnostics.migration.backup ?? '无需备份（新库）'}</td></tr>
+            <tr><th>标记为来源不可考</th><td className="mono">{d.header.diagnostics.migration.unknown_marked} 笔</td></tr>
+            <tr><th>时间</th><td className="mono">{d.header.diagnostics.migration.at}</td></tr>
+          </tbody></table>
+          <p className="small muted">旧记录保留在库中并标为「来源不可考」，重建后会被带明确来源的新账本替换。</p>
+        </>
+      )}
       <h3>降级说明</h3>
       <p className="muted">
         行情时钟与链上日频分别判定。当前 MVRV 新鲜度 {d.header.mvrv.age_hours ?? '—'} 小时；
@@ -515,6 +553,13 @@ function EnginePosition({ title, badge, p, mode, onOpen, onJump }: {
   );
 }
 
+const PROV_LABEL: Record<string, string> = {
+  LIVE: '实时观察',
+  BACKFILL: '回补推演',
+  DEMO: '演示合成',
+  UNKNOWN: '来源不可考',
+};
+
 function LedgerDetail({ mode, engine }: { mode: Mode; engine: string }) {
   const [rows, setRows] = React.useState<any[]>([]);
   const [summary, setSummary] = React.useState<any>(null);
@@ -538,9 +583,12 @@ function LedgerDetail({ mode, engine }: { mode: Mode; engine: string }) {
         : '加载中…'}</p>
       <div className="table-scroll">
       <table className="data">
-        <thead><tr><th>开仓</th><th>向</th><th>入场</th><th>止损</th><th>1R(USD)</th><th>退出</th><th>毛 R</th><th>手续费</th><th>资金费</th><th>净 R</th></tr></thead>
+        <thead><tr><th>开仓</th><th>来源</th><th>向</th><th>入场</th><th>止损</th><th>1R(USD)</th><th>退出</th><th>毛 R</th><th>手续费</th><th>资金费</th><th>净 R</th></tr></thead>
         <tbody>{rows.slice(0, 40).map((r) => <tr key={r.order_id}>
-          <td className="mono">{bj(r.entry_ts)}</td><td>{r.side === 'short' ? '空' : '多'}</td>
+          <td className="mono">{bj(r.entry_ts)}</td>
+          <td><span className={`prov-chip ${String(r.provenance || 'UNKNOWN').toLowerCase()}`}>
+            {PROV_LABEL[r.provenance as string] ?? '来源不可考'}</span></td>
+          <td>{r.side === 'short' ? '空' : '多'}</td>
           <td className="mono">{num(r.entry)}</td>
           <td className="mono muted">{num(r.initial_stop)}</td>
           <td className="mono muted">{num(r.initial_risk, 0)}</td>

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import threading
 import time
@@ -11,6 +12,9 @@ from typing import Any, Iterable
 from .config import DB_PATH, ensure_dirs
 
 _WRITE_LOCK = threading.RLock()
+
+# 4: paper_orders 增加 provenance，用于区分「回补推演」与「启动后实际观察」
+SCHEMA_VERSION = 4
 
 
 def connect() -> sqlite3.Connection:
@@ -158,7 +162,62 @@ CREATE TABLE IF NOT EXISTS runs (
 """
 
 
+def _schema_version() -> int:
+    """读取当前库的 schema 版本；库不存在或读不到时返回 0。"""
+    if not DB_PATH.exists() or DB_PATH.stat().st_size == 0:
+        return 0
+    try:
+        con = sqlite3.connect(str(DB_PATH), timeout=10)
+        con.row_factory = sqlite3.Row
+        try:
+            row = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+            return int(row["value"]) if row else 0
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return 0
+
+
+def backup_database(tag: str = "migration") -> str | None:
+    """迁移前热备份整库（含 WAL 内容），返回备份文件名。失败返回 None 但不阻断启动。"""
+    if not DB_PATH.exists() or DB_PATH.stat().st_size == 0:
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dst = DB_PATH.with_name(f"{DB_PATH.name}.{tag}-{stamp}.bak")
+    try:
+        src = sqlite3.connect(str(DB_PATH), timeout=30)
+        try:
+            out = sqlite3.connect(str(dst))
+            try:
+                src.backup(out)          # 官方 backup API，WAL 也能拿到一致快照
+            finally:
+                out.close()
+        finally:
+            src.close()
+        return dst.name
+    except Exception:
+        try:
+            shutil.copy2(DB_PATH, dst)
+            return dst.name
+        except Exception:
+            return None
+
+
+def migration_report() -> dict:
+    with read_tx() as con:
+        row = con.execute("SELECT value FROM meta WHERE key='migration_report'").fetchone()
+    if not row:
+        return {}
+    try:
+        return json.loads(row["value"])
+    except Exception:
+        return {}
+
+
 def init_db() -> None:
+    before = _schema_version()
+    backup = backup_database("pre-v%d" % SCHEMA_VERSION) if 0 < before < SCHEMA_VERSION else None
+    marked = 0
     with write_tx() as con:
         con.executescript(SCHEMA)
         cols = [r["name"] for r in con.execute("PRAGMA table_info(decisions)").fetchall()]
@@ -192,10 +251,29 @@ def init_db() -> None:
             con.execute("ALTER TABLE paper_orders ADD COLUMN mae_r REAL")
         if "mfe_r" not in ocols:
             con.execute("ALTER TABLE paper_orders ADD COLUMN mfe_r REAL")
+        # 成交来源：LIVE=启动后实际观察到的收盘、BACKFILL=回补历史推演、UNKNOWN=来源不可考
+        if "provenance" not in ocols:
+            con.execute("ALTER TABLE paper_orders ADD COLUMN provenance TEXT")
+        marked = con.execute(
+            "SELECT COUNT(*) c FROM paper_orders WHERE provenance IS NULL OR provenance=''"
+        ).fetchone()["c"]
         con.execute(
-            "INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)",
-            ("schema_version", "3"),
+            "UPDATE paper_orders SET provenance='UNKNOWN' "
+            "WHERE provenance IS NULL OR provenance=''"
         )
+        con.execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)",
+            (str(SCHEMA_VERSION),),
+        )
+        if before < SCHEMA_VERSION:
+            con.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES('migration_report',?)",
+                (json.dumps({
+                    "from": before, "to": SCHEMA_VERSION,
+                    "backup": backup, "unknown_marked": marked,
+                    "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                }, ensure_ascii=False),),
+            )
 
 
 def meta_get(key: str, default: str | None = None) -> str | None:
@@ -398,10 +476,10 @@ def replace_derived(mode: str, decisions: list[dict], orders: list[dict],
         con.executemany(
             """INSERT INTO paper_orders(order_id,signal_id,engine,mode,side,status,qty,entry,entry_ts,
                initial_stop,initial_risk,exit_price,exit_ts,close_reason,fee,funding,pnl,net_r,
-               mae_r,mfe_r,created_at)
+               mae_r,mfe_r,created_at,provenance)
                VALUES(:order_id,:signal_id,:engine,:mode,:side,:status,:qty,:entry,:entry_ts,
                :initial_stop,:initial_risk,:exit_price,:exit_ts,:close_reason,:fee,:funding,:pnl,:net_r,
-               :mae_r,:mfe_r,:created_at)""",
+               :mae_r,:mfe_r,:created_at,:provenance)""",
             [dict(o, created_at=now, mae_r=o.get("mae_r"), mfe_r=o.get("mfe_r")) for o in orders],
         )
         con.executemany(
