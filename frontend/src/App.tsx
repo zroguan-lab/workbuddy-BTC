@@ -3,6 +3,7 @@ import { api } from './api';
 import type { CycleData, Dashboard, Mode, TacticalData } from './types';
 import { bj } from './format';
 import { AlertStrip, EngineCards, MarketHeader, MetricStrip, VerdictBanner } from './components/Panels';
+import { TodayBar } from './components/TodayBar';
 import { CycleMap, TacticalChart } from './components/Charts';
 import { DetailDrawer, type DrawerState } from './components/Drawer';
 import { Performance } from './components/Performance';
@@ -19,8 +20,12 @@ export default function App() {
   const [projection, setProjection] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  // 默认进入「只看三件事」：日常只需要 I 图 / G·H 卡 / B 判词，其余折叠
+  const [focus, setFocus] = useState(() => localStorage.getItem('wb.focus') !== '0');
   // 记住进入回放前用的模式，退出回放时回到它，而不是硬切到 demo
   const prevMode = useRef<Mode>('demo');
+
+  useEffect(() => { localStorage.setItem('wb.focus', focus ? '1' : '0'); }, [focus]);
 
   const open = useCallback((title: string, body: React.ReactNode) => setDrawer({ title, body }), []);
 
@@ -84,6 +89,12 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
+  const goTo = useCallback((id: string) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
+
   const sliderIndex = useMemo(() => {
     if (!asOf || times.length === 0) return 0;
     const nearest = times.reduce((best, t, i) => Math.abs(t - asOf) < Math.abs(times[best] - asOf) ? i : best, 0);
@@ -102,36 +113,56 @@ export default function App() {
     );
   }
 
+  const replayBar = (
+    <section className="panel replay-bar">
+      <span className="small"><b className="gold">回放</b> 北京时间 {bj(asOf ?? data.as_of)}</span>
+      <input
+        type="range" min={0} max={Math.max(0, times.length - 1)} value={sliderIndex}
+        onChange={(e) => { const t = times[Number(e.target.value)]; if (t) { setMode('replay'); setAsOf(t); } }}
+      />
+      <button className="status-btn" onClick={backToLatest}>回到最新</button>
+      <label className="chk"><input type="checkbox" checked={projection} onChange={(e) => setProjection(e.target.checked)} />横盘推演</label>
+      <span className="tiny muted">回放模式整页锁定同一 as_of，暂停最新推送覆盖</span>
+    </section>
+  );
+
+  const chartEl = tactical && (
+    <TacticalChart
+      data={tactical} d={data} onOpen={open} onJump={jump} showProjection={projection}
+      isLatest={mode !== 'replay'}
+      onLatest={backToLatest}
+    />
+  );
+
   return (
     <div className="app">
       <MarketHeader d={data} mode={mode} onMode={changeMode} onOpen={open} />
-      <VerdictBanner d={data} onOpen={open} />
-      <AlertStrip d={data} onOpen={open} />
-      <MetricStrip d={data} onOpen={open} />
 
-      {cycle && <CycleMap data={cycle} onOpen={open} onJump={jump} />}
-      <EngineCards d={data} mode={mode} onOpen={open} onJump={jump} />
+      <TodayBar
+        d={data} tactical={tactical} focus={focus}
+        onToggle={() => setFocus((v) => !v)} onGo={goTo}
+      />
 
-      <section className="panel replay-bar">
-        <span className="small"><b className="gold">回放</b> 北京时间 {bj(asOf ?? data.as_of)}</span>
-        <input
-          type="range" min={0} max={Math.max(0, times.length - 1)} value={sliderIndex}
-          onChange={(e) => { const t = times[Number(e.target.value)]; if (t) { setMode('replay'); setAsOf(t); } }}
-        />
-        <button className="status-btn" onClick={backToLatest}>回到最新</button>
-        <label className="chk"><input type="checkbox" checked={projection} onChange={(e) => setProjection(e.target.checked)} />横盘推演</label>
-        <span className="tiny muted">回放模式整页锁定同一 as_of，暂停最新推送覆盖</span>
-      </section>
-
-      {tactical && (
-        <TacticalChart
-          data={tactical} d={data} onOpen={open} onJump={jump} showProjection={projection}
-          isLatest={mode !== 'replay'}
-          onLatest={backToLatest}
-        />
+      {focus ? (
+        <>
+          {replayBar}
+          {chartEl}
+          <EngineCards d={data} mode={mode} onOpen={open} onJump={jump} />
+          <VerdictBanner d={data} onOpen={open} />
+          <AlertStrip d={data} onOpen={open} />
+        </>
+      ) : (
+        <>
+          <VerdictBanner d={data} onOpen={open} />
+          <AlertStrip d={data} onOpen={open} />
+          <MetricStrip d={data} onOpen={open} />
+          {cycle && <CycleMap data={cycle} onOpen={open} onJump={jump} />}
+          <EngineCards d={data} mode={mode} onOpen={open} onJump={jump} />
+          {replayBar}
+          {chartEl}
+          <Performance mode={mode} onOpen={open} />
+        </>
       )}
-
-      <Performance mode={mode} onOpen={open} />
 
       <div className="footer">
         <span>恒星 · 研究 v1 · 快照 {data.snapshot_id.slice(-28)}</span>

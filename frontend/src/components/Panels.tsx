@@ -132,7 +132,7 @@ function HealthBody({ d }: { d: Dashboard }) {
 export function VerdictBanner({ d, onOpen }: { d: Dashboard; onOpen: Open }) {
   const v = d.verdict;
   return (
-    <section className="panel verdict pad">
+    <section className="panel verdict pad" id="sec-b">
       <div className="verdict-top">
         <div>
           <div className="verdict-title">{v.title}</div>
@@ -388,7 +388,7 @@ export function EngineCards({ d, mode, onOpen, onJump }: {
   const db = d.db;
   const pt = db.post_trigger;
   return (
-    <section className="engines">
+    <section className="engines" id="sec-fgh">
       <div className="panel engine">
         <h2><span><span className="idx gold">①</span>DB-PRO · 深底反转确认</span><span className="badge">研究 v1 · 18 根窗</span></h2>
         <div className="kv">

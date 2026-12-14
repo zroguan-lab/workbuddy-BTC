@@ -460,7 +460,7 @@ export function TacticalChart({ data, d, onOpen, onJump, showProjection, isLates
   const win = data.window;
   const fmt = (t?: number | null) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : '—');
   return (
-    <section className="panel chart-panel">
+    <section className="panel chart-panel" id="sec-i">
       <div className="chart-head">
         <h2><span className="idx gold">I</span>战术图 · 4H <span className="small muted">{data.market}</span></h2>
         <div className="row wrap">
