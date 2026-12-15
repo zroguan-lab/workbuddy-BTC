@@ -229,6 +229,13 @@ export function Performance({ mode, onOpen }: { mode: Mode; onOpen: Open }) {
         {coverage?.note ? <span className="gold"> · {coverage.note}</span> : null}
       </div>
 
+      {stats?.matching_note && !stale && (
+        <div className="market-note warn" style={{ marginBottom: 10 }}>
+          <b>待重算</b>
+          <span>{stats.matching_note}</span>
+        </div>
+      )}
+
       {polling && (
         <div className="tiny muted" style={{ marginBottom: 8 }}>
           后台回补中：{backfill?.backfill?.running ? '运行中' : '已完成'}

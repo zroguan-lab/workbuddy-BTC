@@ -42,6 +42,17 @@ export interface Header {
   status: Record<string, any>;
   data_source: string;
   source_hint: string;
+  market?: {
+    bar_market: string | null;
+    daily_market: string | null;
+    last_close_ts: number | null;
+    last_close_text: string | null;
+    stale: boolean;
+    paused: boolean;
+    note: string;
+    provenance: { key: string; label: string; count: number }[];
+  };
+  diagnostics?: Record<string, any>;
 }
 
 export interface Verdict {
@@ -287,6 +298,7 @@ export interface Stats {
   by_year: { year: string; trades: number; net_r: number; win_rate: number | null }[];
   r_hist: { bucket: string; count: number }[];
   notes: string[];
+  matching_note?: string;
   columns: Record<string, string>;
   funding_coverage?: any;
   open_orders?: Record<string, any>[];
